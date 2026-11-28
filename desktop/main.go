@@ -1,3 +1,5 @@
+//go:build !flutterengine
+
 package main
 
 import (
@@ -36,14 +38,6 @@ func main() {
 		log.Fatal(err)
 	}
 
-	nodeApp, err := nodeengine.New()
-	if err != nil {
-		log.Fatal(err)
-	}
-	if _, err := nodeApp.EnsureInitialized("20GB"); err != nil {
-		log.Fatal(err)
-	}
-
 	sub, err := fs.Sub(frontendAssets, "frontend/dist")
 	if err != nil {
 		log.Fatal(err)
@@ -76,6 +70,19 @@ func main() {
 			},
 		},
 	})
+
+	owner, err := lockDesktopState(home)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer owner.Close()
+	nodeApp, err := nodeengine.New()
+	if err != nil {
+		log.Fatal(err)
+	}
+	if _, err := nodeApp.EnsureInitialized("20GB"); err != nil {
+		log.Fatal(err)
+	}
 
 	app.Event.OnApplicationEvent(events.Common.ApplicationLaunchedWithUrl, func(e *application.ApplicationEvent) {
 		if window == nil {

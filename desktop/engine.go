@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -59,20 +60,29 @@ type DesktopEngine struct {
 	autostartMu      sync.RWMutex
 	autostartHandler func(bool) error
 
-	apiServer *http.Server
+	apiServer     *http.Server
+	vaultListener net.Listener
+	vaultToken    string
 
 	progressMu       sync.RWMutex
 	progressCallback func(active int, progress int, summary string)
 }
 
 func newDesktopEngine(ctx context.Context, home string, nodeApp *nodeengine.App) (*DesktopEngine, error) {
+	return newDesktopEngineWithVault(ctx, home, nodeApp, nil, "")
+}
+
+func newDesktopEngineWithVault(ctx context.Context, home string, nodeApp *nodeengine.App, listener net.Listener, token string) (*DesktopEngine, error) {
 	engine := &DesktopEngine{
-		ctx:      ctx,
-		home:     home,
-		node:     nodeApp,
-		settings: newSettingsStore(home),
+		ctx:           ctx,
+		home:          home,
+		node:          nodeApp,
+		settings:      newSettingsStore(home),
+		vaultListener: listener,
+		vaultToken:    token,
 	}
 	engine.transfers = newTransferManager(ctx, engine, 3)
+	engine.paused = engine.transfers.paused
 	engine.apiServer = &http.Server{
 		Addr:              desktopAPIAddr(),
 		Handler:           engine.routes(),
@@ -164,6 +174,9 @@ func (e *DesktopEngine) SetProgressCallback(callback func(active int, progress i
 }
 
 func (e *DesktopEngine) notifyProgress() {
+	if e.transfers == nil {
+		return
+	}
 	active, progress, summary := e.transfers.Aggregate()
 	e.progressMu.RLock()
 	callback := e.progressCallback
@@ -256,7 +269,13 @@ func (e *DesktopEngine) startVault(code string) error {
 	e.vaultMu.Unlock()
 
 	go func() {
-		if err := e.node.RunWebDemo(e.ctx, vaultAPIAddr(), strings.TrimSpace(code)); err != nil && e.ctx.Err() == nil {
+		var err error
+		if e.vaultListener != nil {
+			err = e.node.RunPrivateVault(e.ctx, e.vaultListener, strings.TrimSpace(code), e.vaultToken)
+		} else {
+			err = e.node.RunWebDemo(e.ctx, vaultAPIAddr(), strings.TrimSpace(code))
+		}
+		if err != nil && e.ctx.Err() == nil {
 			e.vaultMu.Lock()
 			e.vaultErr = err
 			e.vaultStarted = false
@@ -268,6 +287,12 @@ func (e *DesktopEngine) startVault(code string) error {
 	for time.Now().Before(deadline) {
 		if _, err := e.vaultStatus(); err == nil {
 			return nil
+		}
+		e.vaultMu.Lock()
+		startErr := e.vaultErr
+		e.vaultMu.Unlock()
+		if startErr != nil {
+			return startErr
 		}
 		select {
 		case <-e.ctx.Done():
@@ -283,8 +308,21 @@ func (e *DesktopEngine) startVault(code string) error {
 }
 
 func (e *DesktopEngine) vaultStatus() (*VaultStatus, error) {
+	if e.vaultListener != nil {
+		e.vaultMu.Lock()
+		started := e.vaultStarted
+		e.vaultMu.Unlock()
+		if !started {
+			return nil, errors.New("vault not started")
+		}
+	}
 	client := &http.Client{Timeout: 4 * time.Second}
-	resp, err := client.Get("http://" + vaultAPIAddr() + "/api/status")
+	req, err := http.NewRequestWithContext(e.ctx, http.MethodGet, e.vaultURL("/api/status"), nil)
+	if err != nil {
+		return nil, err
+	}
+	e.authorizeVault(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -305,6 +343,20 @@ func (e *DesktopEngine) vaultStatus() (*VaultStatus, error) {
 		}
 	}
 	return &status, nil
+}
+
+func (e *DesktopEngine) vaultURL(path string) string {
+	addr := vaultAPIAddr()
+	if e.vaultListener != nil {
+		addr = e.vaultListener.Addr().String()
+	}
+	return "http://" + addr + path
+}
+
+func (e *DesktopEngine) authorizeVault(r *http.Request) {
+	if e.vaultToken != "" {
+		r.Header.Set("Authorization", "Bearer "+e.vaultToken)
+	}
 }
 
 func (e *DesktopEngine) vaultCode() (string, error) {

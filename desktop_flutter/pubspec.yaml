@@ -1,0 +1,30 @@
+name: thirteenxfile
+description: 13xfile desktop peer
+publish_to: none
+version: 0.3.0+1
+environment:
+  sdk: '>=3.8.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_riverpod: ^2.6.1
+  window_manager: ^0.4.3
+  tray_manager: ^0.5.0
+  desktop_drop: ^0.6.0
+  file_picker: ^8.3.7
+  app_links: ^6.4.1
+  launch_at_startup: ^0.5.1
+  shared_preferences: ^2.5.3
+  url_launcher: ^6.3.2
+  path: ^1.9.1
+  image: ^4.5.4
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/wordmark.b64
+    - assets/emblem.b64
+    - assets/tray.png
+    - assets/tray.ico

@@ -1,0 +1,7 @@
+analyzer:
+  exclude:
+    - build/**
+    - engine-bin/**
+linter:
+  rules:
+    avoid_print: true

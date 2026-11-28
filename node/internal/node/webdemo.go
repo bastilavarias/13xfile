@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/x509"
 	"encoding/base32"
 	"encoding/base64"
@@ -16,6 +17,7 @@ import (
 	"io"
 	"mime"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -100,6 +102,18 @@ type demoShare struct {
 }
 
 func (a *App) RunWebDemo(ctx context.Context, listenAddr, vaultCode string) error {
+	return a.runWebDemo(ctx, listenAddr, vaultCode, nil, "")
+}
+
+// RunPrivateVault exposes the existing vault service only to an authenticated local engine.
+func (a *App) RunPrivateVault(ctx context.Context, listener net.Listener, vaultCode, token string) error {
+	if token == "" || listener == nil {
+		return errors.New("private vault requires listener and token")
+	}
+	return a.runWebDemo(ctx, listener.Addr().String(), vaultCode, listener, token)
+}
+
+func (a *App) runWebDemo(ctx context.Context, listenAddr, vaultCode string, listener net.Listener, token string) error {
 	cfg, err := loadConfig(a.configPath)
 	if err != nil {
 		return err
@@ -119,11 +133,14 @@ func (a *App) RunWebDemo(ctx context.Context, listenAddr, vaultCode string) erro
 		return err
 	}
 
-	fmt.Printf("13xfile web demo: http://%s\n", displayListenAddress(listenAddr))
-	fmt.Printf("Vault ID: %s\n", service.cfg.VaultID)
-	fmt.Printf("Join code: %s\n", service.cfg.Code)
-	if strings.HasPrefix(listenAddr, "0.0.0.0:") || strings.HasPrefix(listenAddr, ":") {
-		fmt.Println("Web demo is listening on the LAN. Prototype has no web authentication; do not port-forward it to the public internet.")
+	if token == "" {
+		fmt.Printf("13xfile web demo: http://%s\n", displayListenAddress(listenAddr))
+		fmt.Printf("Vault ID: %s\n", service.cfg.VaultID)
+		fmt.Printf("Join code: %s\n", service.cfg.Code)
+		if strings.HasPrefix(listenAddr, "0.0.0.0:") || strings.HasPrefix(listenAddr, ":") {
+			fmt.Println("Web demo is listening on the LAN. Prototype has no web authentication; do not port-forward it to the public internet.")
+		}
+
 	}
 
 	go service.syncLoop(ctx)
@@ -143,9 +160,20 @@ func (a *App) RunWebDemo(ctx context.Context, listenAddr, vaultCode string) erro
 	mux.HandleFunc("/file/", service.handleFile)
 	mux.HandleFunc("/share/", service.handleFile)
 
+	var handler http.Handler = mux
+	if token != "" {
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Origin") != "" || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+token)) != 1 {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Cache-Control", "no-store")
+			mux.ServeHTTP(w, r)
+		})
+	}
 	server := &http.Server{
 		Addr:              listenAddr,
-		Handler:           mux,
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -156,7 +184,11 @@ func (a *App) RunWebDemo(ctx context.Context, listenAddr, vaultCode string) erro
 		_ = server.Shutdown(shutdownCtx)
 	}()
 
-	err = server.ListenAndServe()
+	if listener != nil {
+		err = server.Serve(listener)
+	} else {
+		err = server.ListenAndServe()
+	}
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}

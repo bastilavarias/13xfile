@@ -530,12 +530,13 @@ func (m *TransferManager) process(job transferJob) {
 		"keyWrap":    keyWrap,
 	}
 	payload, _ := json.Marshal(register)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+vaultAPIAddr()+"/api/register", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.engine.vaultURL("/api/register"), bytes.NewReader(payload))
 	if err != nil {
 		m.fail(job.ID, err)
 		return
 	}
 	req.Header.Set("Content-Type", "application/json")
+	m.engine.authorizeVault(req)
 	resp, err := (&http.Client{Timeout: 55 * time.Second}).Do(req)
 	if err != nil {
 		m.failOrCancel(job.ID, err)
@@ -621,6 +622,10 @@ func (m *TransferManager) failOrCancel(id string, err error) {
 		cancelled := item != nil && item.Status == "cancelled"
 		m.mu.RUnlock()
 		if cancelled {
+			return
+		}
+		if m.ctx.Err() != nil {
+			m.update(id, "queued", "Queued for restart", 0, "")
 			return
 		}
 	}

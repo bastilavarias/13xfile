@@ -1,0 +1,93 @@
+name: Flutter desktop preview
+on:
+  push:
+    branches: [migration/flutter-desktop]
+    paths:
+      - 'desktop_flutter/**'
+      - 'desktop/**'
+      - 'node/**'
+      - '.github/workflows/flutter-desktop-preview.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: windows
+          - os: ubuntu-latest
+            target: linux
+          - os: macos-latest
+            target: macos
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: desktop/go.mod
+          cache-dependency-path: desktop/go.sum
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.38.10'
+          cache: true
+      - if: matrix.target == 'linux'
+        run: sudo apt-get update && sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev libayatana-appindicator3-dev libsecret-1-dev
+      - name: Go engine tests
+        working-directory: desktop
+        run: go test -tags flutterengine ./...
+      - name: Node tests
+        working-directory: node
+        run: go test ./...
+      - name: Flutter dependencies
+        working-directory: desktop_flutter
+        run: flutter pub get
+      - name: Dart static analysis
+        working-directory: desktop_flutter
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+      - name: Flutter tests
+        working-directory: desktop_flutter
+        run: flutter test
+      - name: Build Windows bundle
+        if: matrix.target == 'windows'
+        shell: pwsh
+        run: |
+          Push-Location desktop_flutter
+          flutter build windows --release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+          Push-Location desktop
+          go build -tags flutterengine -trimpath -o ../desktop_flutter/build/windows/x64/runner/Release/13xfile-engine.exe .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+      - name: Build Linux bundle
+        if: matrix.target == 'linux'
+        run: |
+          (cd desktop_flutter && flutter build linux --release)
+          (cd desktop && go build -tags flutterengine -trimpath -o ../desktop_flutter/build/linux/x64/release/bundle/13xfile-engine .)
+      - name: Build macOS bundle
+        if: matrix.target == 'macos'
+        run: |
+          (cd desktop_flutter && flutter build macos --release)
+          app=$(find desktop_flutter/build/macos/Build/Products/Release -maxdepth 1 -name '*.app' -type d | head -1)
+          test -n "$app"
+          (cd desktop && go build -tags flutterengine -trimpath -o "../$app/Contents/MacOS/13xfile-engine" .)
+          codesign --force --sign - "$app/Contents/MacOS/13xfile-engine"
+          codesign --force --sign - "$app"
+      - uses: actions/upload-artifact@v4
+        if: matrix.target == 'windows'
+        with:
+          name: flutter-windows-preview
+          path: desktop_flutter/build/windows/x64/runner/Release/
+      - uses: actions/upload-artifact@v4
+        if: matrix.target == 'linux'
+        with:
+          name: flutter-linux-preview
+          path: desktop_flutter/build/linux/x64/release/bundle/
+      - uses: actions/upload-artifact@v4
+        if: matrix.target == 'macos'
+        with:
+          name: flutter-macos-preview
+          path: desktop_flutter/build/macos/Build/Products/Release/*.app

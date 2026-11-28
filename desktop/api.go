@@ -30,6 +30,7 @@ func (e *DesktopEngine) routes() http.Handler {
 	mux.HandleFunc("/api/pause", e.handlePause)
 	mux.HandleFunc("/api/files/", e.handleFileAction)
 	mux.HandleFunc("/api/share/content", e.handleSharedContent)
+	mux.HandleFunc("/api/share/save", e.handleSaveShared)
 	return withCORS(mux)
 }
 
@@ -394,17 +395,25 @@ func (e *DesktopEngine) handleFileAction(w http.ResponseWriter, r *http.Request)
 }
 
 func (e *DesktopEngine) saveVaultFile(ctx context.Context, file VaultFile) (string, error) {
+	return e.saveDownload(file.Name, func(w io.Writer) error { return e.streamVaultFile(ctx, file, w) })
+}
+
+func (e *DesktopEngine) saveDownload(name string, stream func(io.Writer) error) (string, error) {
 	dir := e.settings.Get().DownloadDir
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	path := uniqueDownloadPath(dir, file.Name)
-	tmp := path + ".13xpart"
-	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	name = filepath.Base(strings.ReplaceAll(name, "\\", "/"))
+	if !filepath.IsLocal(name) || name == "." {
+		return "", errors.New("invalid download name")
+	}
+	path := uniqueDownloadPath(dir, name)
+	out, err := os.CreateTemp(dir, ".13xpart-*")
 	if err != nil {
 		return "", err
 	}
-	streamErr := e.streamVaultFile(ctx, file, out)
+	tmp := out.Name()
+	streamErr := stream(out)
 	closeErr := out.Close()
 	if streamErr != nil {
 		_ = os.Remove(tmp)
@@ -414,10 +423,12 @@ func (e *DesktopEngine) saveVaultFile(ctx context.Context, file VaultFile) (stri
 		_ = os.Remove(tmp)
 		return "", closeErr
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	// Link is atomic and refuses to overwrite a concurrently created file.
+	if err := os.Link(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return "", err
 	}
+	_ = os.Remove(tmp)
 	return path, nil
 }
 
@@ -443,11 +454,12 @@ func uniqueDownloadPath(dir, name string) string {
 
 func (e *DesktopEngine) removeVaultFile(ctx context.Context, id string) error {
 	payload, _ := json.Marshal(map[string]string{"id": id})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+vaultAPIAddr()+"/api/remove", bytes.NewReader(payload))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.vaultURL("/api/remove"), bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	e.authorizeVault(req)
 	resp, err := (&http.Client{Timeout: 55 * time.Second}).Do(req)
 	if err != nil {
 		return err
@@ -458,6 +470,31 @@ func (e *DesktopEngine) removeVaultFile(ctx context.Context, id string) error {
 		return fmt.Errorf("remove metadata: HTTP %s: %s", resp.Status, strings.TrimSpace(string(raw)))
 	}
 	return nil
+}
+
+func (e *DesktopEngine) handleSaveShared(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", 405)
+		return
+	}
+	var body struct {
+		Link string `json:"link"`
+	}
+	if json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&body) != nil {
+		http.Error(w, "invalid JSON", 400)
+		return
+	}
+	desc, err := parseShareLink(body.Link)
+	if err != nil {
+		http.Error(w, err.Error(), 400)
+		return
+	}
+	path, err := e.saveDownload(desc.Name, func(out io.Writer) error { return e.streamSharedFile(r.Context(), desc, out) })
+	if err != nil {
+		http.Error(w, "shared download failed", 502)
+		return
+	}
+	writeDesktopJSON(w, 200, map[string]string{"path": path})
 }
 
 func (e *DesktopEngine) handleSharedContent(w http.ResponseWriter, r *http.Request) {

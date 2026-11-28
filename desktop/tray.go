@@ -1,3 +1,5 @@
+//go:build !flutterengine
+
 package main
 
 import (
