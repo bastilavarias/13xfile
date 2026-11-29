@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 import 'package:app_links/app_links.dart';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_picker/file_picker.dart';
@@ -15,8 +14,9 @@ import 'package:window_manager/window_manager.dart';
 import 'core/controller.dart';
 import 'core/desktop.dart';
 import 'core/models.dart';
+import 'core/theme.dart';
+import 'settings_pane.dart';
 
-const blue = Color(0xff1689ef);
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   await windowManager.ensureInitialized();
@@ -227,45 +227,12 @@ class _DesktopAppState extends ConsumerState<DesktopApp>
         (_) => unawaited(showNextLink()),
       );
     }
-    final scheme = ColorScheme.fromSeed(
-      seedColor: blue,
-      brightness: dark ? Brightness.dark : Brightness.light,
-      surface: dark ? const Color(0xff101e2d) : const Color(0xfff8fafc),
-    );
     return MaterialApp(
       title: '13xfile',
       navigatorKey: navigator,
       scaffoldMessengerKey: messenger,
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: scheme,
-        useMaterial3: true,
-        scaffoldBackgroundColor: dark
-            ? const Color(0xff081320)
-            : const Color(0xfff3f6fa),
-        dividerColor: scheme.outlineVariant,
-        inputDecorationTheme: const InputDecorationTheme(
-          border: OutlineInputBorder(),
-          isDense: true,
-        ),
-        cardTheme: CardThemeData(
-          color: scheme.surface,
-          elevation: 0,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(10),
-            side: BorderSide(color: scheme.outlineVariant),
-          ),
-        ),
-        filledButtonTheme: FilledButtonThemeData(
-          style: FilledButton.styleFrom(
-            backgroundColor: blue,
-            foregroundColor: Colors.white,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(8),
-            ),
-          ),
-        ),
-      ),
+      theme: desktopTheme(dark),
       home: VaultScreen(
         controller: state,
         logo: logo,
@@ -341,7 +308,10 @@ class VaultScreen extends StatefulWidget {
 
 class _VaultScreenState extends State<VaultScreen> {
   String query = '', visibility = 'public', scope = 'all', sort = 'newest';
-  bool drawer = false, dragging = false, vaultBusy = false;
+  bool drawer = false,
+      dragging = false,
+      vaultBusy = false,
+      settingsOpen = false;
   final code = TextEditingController();
   DesktopController get c => widget.controller;
   AppState? get state => c.state;
@@ -398,248 +368,439 @@ class _VaultScreenState extends State<VaultScreen> {
     final s = state;
     final scheme = Theme.of(context).colorScheme;
     final active = s?.transfers.where((t) => t.active).length ?? 0;
+    final ready = c.engine.ready && s != null;
+    final canBrowse = ready && s.hasVault;
     return CallbackShortcuts(
       bindings: {
         const SingleActivator(LogicalKeyboardKey.keyO, control: true): () {
-          if (s?.hasVault == true) unawaited(chooseFiles());
+          if (canBrowse) unawaited(chooseFiles());
         },
         const SingleActivator(LogicalKeyboardKey.keyO, meta: true): () {
-          if (s?.hasVault == true) unawaited(chooseFiles());
+          if (canBrowse) unawaited(chooseFiles());
         },
       },
       child: Focus(
         autofocus: true,
         child: Scaffold(
-          body: Column(
+          body: Row(
             children: [
-              Container(
-                height: 76,
-                padding: const EdgeInsets.symmetric(horizontal: 28),
-                decoration: BoxDecoration(
-                  border: Border(
-                    bottom: BorderSide(color: scheme.outlineVariant),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    if (widget.logo != null)
-                      Image.memory(
-                        widget.logo!,
-                        width: 142,
-                        height: 44,
-                        fit: BoxFit.contain,
-                      )
-                    else
-                      const Text(
-                        '13xfile',
-                        style: TextStyle(
-                          fontSize: 26,
-                          fontWeight: FontWeight.w800,
-                          color: blue,
-                        ),
-                      ),
-                    const SizedBox(width: 32),
-                    Text(
-                      'Vault',
-                      style: TextStyle(
-                        color: scheme.primary,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const Spacer(),
-                    Icon(
-                      s?.online == true ? Icons.circle : Icons.circle_outlined,
-                      size: 11,
-                      color: s?.online == true
-                          ? const Color(0xff39bb8d)
-                          : scheme.outline,
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      s?.online == true
-                          ? '${s!.peers} peers connected'
-                          : 'Node offline',
-                    ),
-                    const SizedBox(width: 18),
-                    IconButton(
-                      tooltip: 'Open a share link',
-                      onPressed: c.engine.ready
-                          ? () => openIncoming(context, c, toast)
-                          : null,
-                      icon: const Icon(Icons.link),
-                    ),
-                    IconButton(
-                      tooltip: 'Toggle theme',
-                      onPressed: widget.onTheme,
-                      icon: Icon(
-                        widget.dark
-                            ? Icons.light_mode_outlined
-                            : Icons.dark_mode_outlined,
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Settings',
-                      onPressed: s == null
-                          ? null
-                          : () => settingsDialog(
-                              context,
-                              c,
-                              toast,
-                              widget.trayReady,
-                            ),
-                      icon: const Icon(Icons.settings_outlined),
-                    ),
-                  ],
-                ),
-              ),
-              if (c.error != null || (s?.fatal.isNotEmpty ?? false))
-                MaterialBanner(
-                  content: Text(c.error ?? s!.fatal),
-                  actions: [
-                    TextButton(
-                      onPressed: c.starting
-                          ? null
-                          : () {
-                              if (c.engine.ready) {
-                                unawaited(c.refresh());
-                              } else {
-                                unawaited(c.start());
-                              }
-                            },
-                      child: const Text('Retry'),
-                    ),
-                  ],
-                ),
+              buildSidebar(s, ready),
               Expanded(
-                child: !c.engine.ready || s == null
-                    ? Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (c.starting) const CircularProgressIndicator(),
-                            const SizedBox(height: 16),
-                            Text(
-                              c.starting
-                                  ? 'Starting your storage node…'
-                                  : 'Engine is not connected',
-                            ),
-                            if (!c.starting)
-                              FilledButton(
-                                onPressed: c.start,
-                                child: const Text('Start engine'),
-                              ),
-                          ],
-                        ),
-                      )
-                    : !s.hasVault
-                    ? Center(
-                        child: SizedBox(
-                          width: 440,
-                          child: Card(
-                            child: Padding(
-                              padding: const EdgeInsets.all(28),
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  Icon(
-                                    Icons.shield_outlined,
-                                    size: 44,
-                                    color: scheme.primary,
-                                  ),
-                                  const SizedBox(height: 16),
-                                  Text(
-                                    s.needsVault
-                                        ? 'Your own decentralized vault'
-                                        : 'Opening your vault…',
-                                    style: Theme.of(
-                                      context,
-                                    ).textTheme.headlineSmall,
-                                  ),
-                                  const SizedBox(height: 12),
-                                  Text(
-                                    s.needsVault
-                                        ? 'Create a vault or join another device using your recovery code.'
-                                        : 'Your saved vault is being restored.',
-                                  ),
-                                  const SizedBox(height: 20),
-                                  if (s.needsVault) ...[
-                                    FilledButton(
-                                      onPressed: vaultBusy
-                                          ? null
-                                          : () => join(''),
-                                      child: const Text('Create vault'),
-                                    ),
-                                    const SizedBox(height: 20),
-                                    TextField(
-                                      controller: code,
-                                      obscureText: true,
-                                      decoration: const InputDecoration(
-                                        labelText: 'Recovery code',
+                child: Column(
+                  children: [
+                    if (c.error != null || (s?.fatal.isNotEmpty ?? false))
+                      MaterialBanner(
+                        content: Text(c.error ?? s!.fatal),
+                        actions: [
+                          TextButton(
+                            onPressed: c.starting
+                                ? null
+                                : () {
+                                    if (c.engine.ready) {
+                                      unawaited(c.refresh());
+                                    } else {
+                                      unawaited(c.start());
+                                    }
+                                  },
+                            child: const Text('Retry'),
+                          ),
+                        ],
+                      ),
+                    Expanded(
+                      child: Stack(
+                        children: [
+                          Positioned.fill(
+                            child: !ready
+                                ? buildDisconnected()
+                                : IndexedStack(
+                                    index: settingsOpen ? 1 : 0,
+                                    children: [
+                                      canBrowse
+                                          ? buildVault(s)
+                                          : buildWelcome(s),
+                                      SettingsPane(
+                                        controller: c,
+                                        trayReady: widget.trayReady,
+                                        dark: widget.dark,
+                                        onTheme: widget.onTheme,
+                                        notify: toast,
                                       ),
+                                    ],
+                                  ),
+                          ),
+                          if (ready && drawer)
+                            Positioned(
+                              right: 18,
+                              bottom: 10,
+                              top: 12,
+                              width: 340,
+                              child: Material(
+                                color: scheme.surface,
+                                elevation: 10,
+                                shadowColor: Colors.black26,
+                                borderRadius: BorderRadius.circular(10),
+                                clipBehavior: Clip.antiAlias,
+                                child: DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    border: Border.all(
+                                      color: scheme.outlineVariant,
                                     ),
-                                    const SizedBox(height: 10),
-                                    OutlinedButton(
-                                      onPressed: vaultBusy
-                                          ? null
-                                          : () {
-                                              if (code.text.trim().isNotEmpty)
-                                                unawaited(join(code.text));
-                                            },
-                                      child: const Text('Join vault'),
-                                    ),
-                                  ] else
-                                    const LinearProgressIndicator(),
-                                  if (vaultBusy)
-                                    const Padding(
-                                      padding: EdgeInsets.only(top: 12),
-                                      child: LinearProgressIndicator(),
-                                    ),
-                                ],
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: buildTransfers(s),
+                                ),
                               ),
                             ),
+                        ],
+                      ),
+                    ),
+                    if (ready)
+                      Container(
+                        height: 45,
+                        padding: const EdgeInsets.symmetric(horizontal: 22),
+                        decoration: BoxDecoration(
+                          border: Border(
+                            top: BorderSide(color: scheme.outlineVariant),
                           ),
                         ),
-                      )
-                    : buildVault(s),
-              ),
-              if (s != null && drawer)
-                SizedBox(height: 250, child: buildTransfers(s)),
-              if (s != null)
-                Container(
-                  height: 47,
-                  padding: const EdgeInsets.symmetric(horizontal: 24),
-                  decoration: BoxDecoration(
-                    border: Border(
-                      top: BorderSide(color: scheme.outlineVariant),
-                    ),
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(Icons.swap_vert, size: 18, color: scheme.primary),
-                      const SizedBox(width: 8),
-                      Text('$active active transfers'),
-                      const SizedBox(width: 8),
-                      if (s.paused) const Text('• Paused'),
-                      const Spacer(),
-                      TextButton.icon(
-                        onPressed: () => act(() async {
-                          await c.post('pause', {'paused': !s.paused});
-                        }),
-                        icon: Icon(s.paused ? Icons.play_arrow : Icons.pause),
-                        label: Text(s.paused ? 'Resume' : 'Pause'),
-                      ),
-                      TextButton.icon(
-                        onPressed: () => setState(() => drawer = !drawer),
-                        icon: Icon(
-                          drawer
-                              ? Icons.keyboard_arrow_down
-                              : Icons.keyboard_arrow_up,
+                        child: Row(
+                          children: [
+                            Icon(
+                              s.online
+                                  ? Icons.cloud_done_outlined
+                                  : Icons.cloud_off_outlined,
+                              size: 17,
+                              color: s.online
+                                  ? scheme.primary
+                                  : scheme.onSurfaceVariant,
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              s.online
+                                  ? '${s.peers} peers connected'
+                                  : 'Node offline',
+                              style: TextStyle(
+                                color: scheme.onSurfaceVariant,
+                                fontSize: 12,
+                              ),
+                            ),
+                            const Spacer(),
+                            if (s.paused)
+                              Text(
+                                'Paused',
+                                style: TextStyle(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                              ),
+                            TextButton.icon(
+                              onPressed: () => act(() async {
+                                await c.post('pause', {'paused': !s.paused});
+                              }),
+                              icon: Icon(
+                                s.paused ? Icons.play_arrow : Icons.pause,
+                                size: 16,
+                              ),
+                              label: Text(s.paused ? 'Resume' : 'Pause'),
+                            ),
+                            TextButton.icon(
+                              onPressed: () => setState(() => drawer = !drawer),
+                              icon: Icon(
+                                drawer
+                                    ? Icons.keyboard_arrow_down
+                                    : Icons.swap_vert,
+                                size: 17,
+                              ),
+                              label: Text('$active active transfers'),
+                            ),
+                          ],
                         ),
-                        label: const Text('Transfers'),
                       ),
-                    ],
-                  ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget navItem(
+    String label,
+    IconData icon,
+    VoidCallback? action, {
+    bool selected = false,
+    String? trailing,
+  }) {
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: TextButton(
+        key: ValueKey('nav-$label'),
+        onPressed: action,
+        style: TextButton.styleFrom(
+          alignment: Alignment.centerLeft,
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+          backgroundColor: selected
+              ? scheme.primaryContainer
+              : Colors.transparent,
+          foregroundColor: selected
+              ? scheme.onPrimaryContainer
+              : scheme.onSurfaceVariant,
+        ),
+        child: Row(
+          children: [
+            Icon(icon, size: 19),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+            ),
+            if (trailing != null)
+              Text(trailing, style: const TextStyle(fontSize: 11)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void selectScope(String value) => setState(() {
+    scope = value;
+    settingsOpen = false;
+    drawer = false;
+  });
+
+  Widget buildSidebar(AppState? s, bool ready) {
+    final scheme = Theme.of(context).colorScheme;
+    final files = s?.files ?? <VaultFile>[];
+    return Container(
+      width: 182,
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        border: Border(right: BorderSide(color: scheme.outlineVariant)),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 24, 12, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Align(
+              alignment: Alignment.centerLeft,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: widget.logo != null
+                    ? Image.memory(
+                        widget.logo!,
+                        width: 128,
+                        height: 40,
+                        fit: BoxFit.contain,
+                      )
+                    : Text(
+                        '13xfile',
+                        style: TextStyle(
+                          fontSize: 27,
+                          fontWeight: FontWeight.w800,
+                          color: scheme.primary,
+                        ),
+                      ),
+              ),
+            ),
+            const SizedBox(height: 36),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(12, 0, 0, 12),
+              child: Text(
+                'Vault',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+            navItem(
+              'All files',
+              Icons.folder_outlined,
+              () => selectScope('all'),
+              selected: !settingsOpen && scope == 'all',
+              trailing: ready && s!.hasVault ? '${files.length}' : null,
+            ),
+            navItem(
+              'Public',
+              Icons.public_outlined,
+              ready && s!.hasVault ? () => selectScope('public') : null,
+              selected: !settingsOpen && scope == 'public',
+            ),
+            navItem(
+              'Encrypted',
+              Icons.lock_outline,
+              ready && s!.hasVault ? () => selectScope('encrypted') : null,
+              selected: !settingsOpen && scope == 'encrypted',
+            ),
+            const SizedBox(height: 18),
+            navItem(
+              'Open link',
+              Icons.link,
+              ready ? () => openIncoming(context, c, toast) : null,
+            ),
+            navItem(
+              'Recovery code',
+              Icons.key_outlined,
+              ready && s!.hasVault
+                  ? () => showValue(
+                      context,
+                      'Vault recovery code',
+                      str(s.vault, 'joinCode'),
+                      'Keep this code private.',
+                      toast,
+                    )
+                  : null,
+            ),
+            const Spacer(),
+            if (ready) ...[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Storage allocation',
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                    const SizedBox(height: 5),
+                    Text(
+                      s!.settings.storage,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              const SizedBox(height: 9),
+            ],
+            navItem(
+              'Settings',
+              Icons.settings_outlined,
+              ready
+                  ? () => setState(() {
+                      settingsOpen = true;
+                      drawer = false;
+                    })
+                  : null,
+              selected: settingsOpen,
+            ),
+            navItem(
+              widget.dark ? 'Light mode' : 'Dark mode',
+              widget.dark
+                  ? Icons.light_mode_outlined
+                  : Icons.dark_mode_outlined,
+              widget.onTheme,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget buildDisconnected() => Center(
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (widget.logo != null)
+          Image.memory(widget.logo!, width: 180, height: 58),
+        const SizedBox(height: 24),
+        if (c.starting) const CircularProgressIndicator(),
+        const SizedBox(height: 18),
+        Text(
+          c.starting
+              ? 'Starting your storage node…'
+              : 'Engine is not connected',
+          style: Theme.of(context).textTheme.headlineSmall,
+        ),
+        const SizedBox(height: 10),
+        if (!c.starting)
+          FilledButton(onPressed: c.start, child: const Text('Start engine')),
+      ],
+    ),
+  );
+
+  Widget buildWelcome(AppState s) {
+    final scheme = Theme.of(context).colorScheme;
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(30),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 400),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (widget.logo != null)
+                Center(
+                  child: Image.memory(widget.logo!, width: 190, height: 64),
+                )
+              else
+                Icon(Icons.shield_outlined, size: 52, color: scheme.primary),
+              const SizedBox(height: 30),
+              Text(
+                s.needsVault
+                    ? 'Your own decentralized vault'
+                    : 'Opening your vault…',
+                textAlign: TextAlign.center,
+                style: Theme.of(context).textTheme.headlineMedium,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                s.needsVault
+                    ? 'Create a vault or join another device using your recovery code.'
+                    : 'Your saved vault is being restored.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: scheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: 28),
+              if (s.needsVault) ...[
+                FilledButton.icon(
+                  onPressed: vaultBusy ? null : () => join(''),
+                  icon: const Icon(Icons.add),
+                  label: const Text('Create vault'),
+                ),
+                const SizedBox(height: 24),
+                Row(
+                  children: [
+                    const Expanded(child: Divider()),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                      child: Text(
+                        'Already have a vault?',
+                        style: TextStyle(color: scheme.onSurfaceVariant),
+                      ),
+                    ),
+                    const Expanded(child: Divider()),
+                  ],
+                ),
+                const SizedBox(height: 20),
+                TextField(
+                  controller: code,
+                  obscureText: true,
+                  decoration: const InputDecoration(labelText: 'Recovery code'),
+                  enabled: !vaultBusy,
+                ),
+                const SizedBox(height: 10),
+                OutlinedButton(
+                  onPressed: vaultBusy
+                      ? null
+                      : () {
+                          if (code.text.trim().isNotEmpty)
+                            unawaited(join(code.text));
+                        },
+                  child: const Text('Join vault'),
+                ),
+              ] else
+                const LinearProgressIndicator(),
+              if (vaultBusy)
+                const Padding(
+                  padding: EdgeInsets.only(top: 16),
+                  child: LinearProgressIndicator(),
                 ),
             ],
           ),
@@ -667,6 +828,11 @@ class _VaultScreenState extends State<VaultScreen> {
           : b.addedAt.compareTo(a.addedAt),
     );
     final safe = all.where((f) => f.replicas >= s.settings.target).length;
+    final title = scope == 'all'
+        ? 'My vault'
+        : scope == 'public'
+        ? 'Public files'
+        : 'Encrypted files';
     return DropTarget(
       onDragEntered: (_) => setState(() => dragging = true),
       onDragExited: (_) => setState(() => dragging = false),
@@ -675,10 +841,10 @@ class _VaultScreenState extends State<VaultScreen> {
         unawaited(upload(detail.files.map((f) => f.path).toList()));
       },
       child: Container(
-        padding: const EdgeInsets.fromLTRB(28, 24, 28, 12),
+        padding: const EdgeInsets.fromLTRB(28, 24, 28, 14),
         decoration: BoxDecoration(
           border: Border.all(
-            color: dragging ? blue : Colors.transparent,
+            color: dragging ? scheme.primary : Colors.transparent,
             width: 2,
           ),
         ),
@@ -687,58 +853,54 @@ class _VaultScreenState extends State<VaultScreen> {
           children: [
             Row(
               children: [
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'My vault',
-                      style: Theme.of(context).textTheme.headlineMedium
-                          ?.copyWith(fontWeight: FontWeight.w700),
-                    ),
-                    const Text('Your files, on your network.'),
-                  ],
-                ),
-                const Spacer(),
-                OutlinedButton.icon(
-                  onPressed: () => showValue(
-                    context,
-                    'Vault recovery code',
-                    str(s.vault, 'joinCode'),
-                    'Keep this code private.',
-                    toast,
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        style: Theme.of(context).textTheme.headlineMedium,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        scope == 'all'
+                            ? 'Manage your files across your decentralized network.'
+                            : scope == 'public'
+                            ? 'Files that can be shared through public links.'
+                            : 'Files encrypted locally before entering IPFS.',
+                        style: TextStyle(color: scheme.onSurfaceVariant),
+                        maxLines: 2,
+                      ),
+                    ],
                   ),
-                  icon: const Icon(Icons.key),
-                  label: const Text('Recovery code'),
                 ),
-                const SizedBox(width: 10),
+                const SizedBox(width: 14),
                 FilledButton.icon(
                   onPressed: chooseFiles,
-                  icon: const Icon(Icons.upload_file),
+                  icon: const Icon(Icons.upload_file, size: 18),
                   label: const Text('Upload files'),
                 ),
               ],
             ),
+            const SizedBox(height: 20),
+            const Divider(height: 1),
             const SizedBox(height: 18),
             Row(
               children: [
-                stat('Files', '${all.length}', Icons.folder_outlined),
-                const SizedBox(width: 12),
-                stat(
+                metric('Total files', '${all.length}', Icons.folder_outlined),
+                metric(
                   'Vault size',
                   bytes(all.fold<int>(0, (sum, f) => sum + f.size)),
                   Icons.storage_outlined,
                 ),
-                const SizedBox(width: 12),
-                stat(
-                  'Replicated',
+                metric(
+                  'Safe files',
                   '$safe / ${all.length}',
                   Icons.verified_user_outlined,
                 ),
-                const SizedBox(width: 12),
-                stat('Allocation', s.settings.storage, Icons.dns_outlined),
               ],
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 22),
             Row(
               children: [
                 Expanded(
@@ -746,61 +908,82 @@ class _VaultScreenState extends State<VaultScreen> {
                     onChanged: (value) => setState(() => query = value),
                     decoration: const InputDecoration(
                       hintText: 'Search files or CID',
-                      prefixIcon: Icon(Icons.search),
+                      prefixIcon: Icon(Icons.search, size: 19),
                     ),
                   ),
                 ),
                 const SizedBox(width: 12),
-                DropdownButton<String>(
-                  value: scope,
-                  items: const [
-                    DropdownMenuItem(value: 'all', child: Text('All files')),
-                    DropdownMenuItem(value: 'public', child: Text('Public')),
-                    DropdownMenuItem(
-                      value: 'encrypted',
-                      child: Text('Encrypted'),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(
+                    color: scheme.surface,
+                    borderRadius: BorderRadius.circular(7),
+                    border: Border.all(color: scheme.outlineVariant),
+                  ),
+                  child: DropdownButtonHideUnderline(
+                    child: DropdownButton<String>(
+                      value: sort,
+                      icon: const Icon(Icons.keyboard_arrow_down, size: 18),
+                      items: const [
+                        DropdownMenuItem(
+                          value: 'newest',
+                          child: Text('Newest'),
+                        ),
+                        DropdownMenuItem(value: 'name', child: Text('Name')),
+                        DropdownMenuItem(value: 'size', child: Text('Size')),
+                      ],
+                      onChanged: (v) => setState(() => sort = v!),
                     ),
-                  ],
-                  onChanged: (v) => setState(() => scope = v!),
-                ),
-                const SizedBox(width: 16),
-                DropdownButton<String>(
-                  value: sort,
-                  items: const [
-                    DropdownMenuItem(value: 'newest', child: Text('Newest')),
-                    DropdownMenuItem(value: 'name', child: Text('Name')),
-                    DropdownMenuItem(value: 'size', child: Text('Size')),
-                  ],
-                  onChanged: (v) => setState(() => sort = v!),
-                ),
-              ],
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                const Text('Upload as'),
-                const SizedBox(width: 10),
-                ChoiceChip(
-                  label: const Text('Public'),
-                  selected: visibility == 'public',
-                  onSelected: (_) => setState(() => visibility = 'public'),
-                ),
-                const SizedBox(width: 8),
-                ChoiceChip(
-                  label: const Text('Encrypted'),
-                  selected: visibility == 'private',
-                  onSelected: (_) => setState(() => visibility = 'private'),
-                ),
-                const Spacer(),
-                Text(
-                  dragging
-                      ? 'Release to upload'
-                      : 'Drop files anywhere in the vault',
-                  style: TextStyle(color: scheme.onSurfaceVariant),
+                  ),
                 ),
               ],
             ),
             const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '${files.length} ${files.length == 1 ? 'file' : 'files'}',
+                    style: TextStyle(color: scheme.onSurfaceVariant),
+                  ),
+                ),
+                Text(
+                  'Upload as',
+                  style: TextStyle(
+                    color: scheme.onSurfaceVariant,
+                    fontSize: 12,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SegmentedButton<String>(
+                  segments: const [
+                    ButtonSegment(
+                      value: 'public',
+                      icon: Icon(Icons.public, size: 15),
+                      label: Text('Public'),
+                    ),
+                    ButtonSegment(
+                      value: 'private',
+                      icon: Icon(Icons.lock_outline, size: 15),
+                      label: Text('Encrypted'),
+                    ),
+                  ],
+                  selected: {visibility},
+                  showSelectedIcon: false,
+                  style: ButtonStyle(
+                    visualDensity: VisualDensity.compact,
+                    shape: WidgetStatePropertyAll(
+                      RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(7),
+                      ),
+                    ),
+                  ),
+                  onSelectionChanged: (value) =>
+                      setState(() => visibility = value.first),
+                ),
+              ],
+            ),
+            const SizedBox(height: 13),
             Expanded(
               child: files.isEmpty
                   ? Center(
@@ -808,55 +991,84 @@ class _VaultScreenState extends State<VaultScreen> {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(
-                            Icons.folder_open,
-                            size: 48,
-                            color: scheme.outline,
+                            Icons.folder_open_outlined,
+                            size: 46,
+                            color: scheme.onSurfaceVariant,
                           ),
                           const SizedBox(height: 12),
                           Text(
                             all.isEmpty
                                 ? 'Your vault is empty'
                                 : 'No matching files',
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            all.isEmpty
+                                ? 'Drop files here or choose files to get started.'
+                                : 'Try another search or file category.',
+                            style: TextStyle(color: scheme.onSurfaceVariant),
                           ),
                           if (all.isEmpty)
-                            TextButton(
-                              onPressed: chooseFiles,
-                              child: const Text('Choose files to upload'),
+                            Padding(
+                              padding: const EdgeInsets.only(top: 12),
+                              child: OutlinedButton(
+                                onPressed: chooseFiles,
+                                child: const Text('Choose files'),
+                              ),
                             ),
                         ],
                       ),
                     )
-                  : Card(
-                      child: Column(
-                        children: [
-                          const Padding(
-                            padding: EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 12,
+                  : Column(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 11,
+                          ),
+                          decoration: BoxDecoration(
+                            color: scheme.surface,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: DefaultTextStyle(
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: scheme.onSurfaceVariant,
                             ),
-                            child: Row(
+                            child: const Row(
                               children: [
                                 Expanded(flex: 5, child: Text('Name')),
                                 Expanded(flex: 2, child: Text('Size')),
                                 Expanded(flex: 2, child: Text('Added')),
                                 Expanded(flex: 3, child: Text('Replication')),
-                                SizedBox(width: 52),
+                                SizedBox(width: 40),
                               ],
                             ),
                           ),
-                          const Divider(height: 1),
-                          Expanded(
-                            child: ListView.separated(
-                              itemCount: files.length,
-                              separatorBuilder: (_, __) =>
-                                  const Divider(height: 1),
-                              itemBuilder: (context, index) =>
-                                  fileRow(files[index], s.settings.target),
-                            ),
+                        ),
+                        const SizedBox(height: 4),
+                        Expanded(
+                          child: ListView.separated(
+                            itemCount: files.length,
+                            separatorBuilder: (_, __) =>
+                                const Divider(height: 1),
+                            itemBuilder: (context, index) =>
+                                fileRow(files[index], s.settings.target),
                           ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
+            ),
+            Padding(
+              padding: const EdgeInsets.only(top: 10),
+              child: Text(
+                dragging
+                    ? 'Release to upload'
+                    : 'Drop files anywhere in the vault',
+                style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 12),
+              ),
             ),
           ],
         ),
@@ -864,42 +1076,49 @@ class _VaultScreenState extends State<VaultScreen> {
     );
   }
 
-  Widget stat(String label, String value, IconData icon) => Expanded(
-    child: Card(
+  Widget metric(String label, String value, IconData icon) {
+    final scheme = Theme.of(context).colorScheme;
+    return Expanded(
       child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Row(
+        padding: const EdgeInsets.only(right: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(icon, color: blue, size: 20),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(label, style: Theme.of(context).textTheme.bodySmall),
-                  Text(
-                    value,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: 18,
+            Row(
+              children: [
+                Icon(icon, color: scheme.primary, size: 17),
+                const SizedBox(width: 7),
+                Flexible(
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      color: scheme.onSurfaceVariant,
+                      fontSize: 12,
                     ),
+                    overflow: TextOverflow.ellipsis,
                   ),
-                ],
-              ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 7),
+            Text(
+              value,
+              style: Theme.of(context).textTheme.headlineSmall,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
             ),
           ],
         ),
       ),
-    ),
-  );
+    );
+  }
 
   Widget fileRow(VaultFile f, int target) {
     final safe = f.replicas >= target;
     return InkWell(
       onTap: () => details(context, f, target, toast),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         child: Row(
           children: [
             Expanded(
@@ -940,13 +1159,13 @@ class _VaultScreenState extends State<VaultScreen> {
                 '${f.replicas} / $target  ${safe ? 'Safe' : 'Replicating'}',
                 style: TextStyle(
                   color: safe
-                      ? const Color(0xff36a87d)
+                      ? safeGreen
                       : Theme.of(context).colorScheme.onSurfaceVariant,
                 ),
               ),
             ),
             SizedBox(
-              width: 52,
+              width: 40,
               child: PopupMenuButton<String>(
                 tooltip: 'File actions',
                 onSelected: (action) =>
@@ -1005,13 +1224,27 @@ class _VaultScreenState extends State<VaultScreen> {
         (a, b) => str(b.json, 'updatedAt').compareTo(str(a.json, 'updatedAt')),
       );
     return Card(
-      margin: const EdgeInsets.fromLTRB(28, 0, 28, 8),
+      margin: EdgeInsets.zero,
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Transfers', style: Theme.of(context).textTheme.titleMedium),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Transfers',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                ),
+                IconButton(
+                  tooltip: 'Close transfers',
+                  onPressed: () => setState(() => drawer = false),
+                  icon: const Icon(Icons.close),
+                ),
+              ],
+            ),
             Expanded(
               child: transfers.isEmpty
                   ? const Center(child: Text('No transfers'))
@@ -1312,175 +1545,5 @@ Future<void> openIncoming(
     );
   } finally {
     input.dispose();
-  }
-}
-
-Future<void> settingsDialog(
-  BuildContext context,
-  DesktopController c,
-  void Function(String) notify,
-  bool trayReady,
-) async {
-  final settings = c.state!.settings;
-  final storage = TextEditingController(text: settings.storage),
-      dir = TextEditingController(text: settings.downloadDir);
-  var target = settings.target,
-      background = settings.background,
-      autostart = settings.autostart,
-      busy = false;
-  String? error;
-  try {
-    await showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setState) => AlertDialog(
-          title: const Text('Settings'),
-          content: SizedBox(
-            width: 520,
-            child: SingleChildScrollView(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    'Storage allocation',
-                    style: Theme.of(ctx).textTheme.titleSmall,
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    controller: storage,
-                    decoration: const InputDecoration(
-                      labelText: 'Maximum storage (e.g. 20GB)',
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Text('Replication target: $target devices'),
-                  Slider(
-                    value: target.clamp(1, 10).toDouble(),
-                    min: 1,
-                    max: 10,
-                    divisions: 9,
-                    onChanged: (v) => setState(() => target = v.round()),
-                  ),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: dir,
-                          decoration: const InputDecoration(
-                            labelText: 'Download directory',
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: 'Choose directory',
-                        onPressed: () async {
-                          final value = await FilePicker.platform
-                              .getDirectoryPath();
-                          if (value != null) dir.text = value;
-                        },
-                        icon: const Icon(Icons.folder_open),
-                      ),
-                    ],
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Keep running when window closes'),
-                    subtitle: trayReady
-                        ? null
-                        : const Text('Tray is unavailable in this session'),
-                    value: background,
-                    onChanged: trayReady
-                        ? (v) => setState(() => background = v)
-                        : null,
-                  ),
-                  SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: const Text('Start on login'),
-                    value: autostart,
-                    onChanged: (v) => setState(() => autostart = v),
-                  ),
-                  const Divider(),
-                  OutlinedButton(
-                    onPressed: busy
-                        ? null
-                        : () async {
-                            try {
-                              await registerLinks();
-                              notify('Share link registration requested');
-                            } catch (e) {
-                              notify(e.toString());
-                            }
-                          },
-                    child: const Text('Register x13file:// share links'),
-                  ),
-                  if (error != null)
-                    Text(
-                      error!,
-                      style: TextStyle(color: Theme.of(ctx).colorScheme.error),
-                    ),
-                ],
-              ),
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: busy ? null : () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: busy
-                  ? null
-                  : () async {
-                      setState(() {
-                        busy = true;
-                        error = null;
-                      });
-                      bool changed = false;
-                      try {
-                        if (autostart != settings.autostart) {
-                          final ok = autostart
-                              ? await launchAtStartup.enable()
-                              : await launchAtStartup.disable();
-                          if (!ok)
-                            throw StateError('Could not update start on login');
-                          changed = true;
-                        }
-                        await c.post('settings', {
-                          ...settings.toJson(),
-                          'replicationTarget': target,
-                          'storageMax': storage.text.trim(),
-                          'downloadDir': dir.text.trim(),
-                          'keepRunningOnClose': background,
-                          'startOnLogin': autostart,
-                        });
-                        if (ctx.mounted) Navigator.pop(ctx);
-                        notify('Settings saved');
-                      } catch (e) {
-                        if (changed) {
-                          try {
-                            if (settings.autostart) {
-                              await launchAtStartup.enable();
-                            } else {
-                              await launchAtStartup.disable();
-                            }
-                          } catch (_) {}
-                        }
-                        if (ctx.mounted)
-                          setState(() {
-                            busy = false;
-                            error = e.toString();
-                          });
-                      }
-                    },
-              child: const Text('Save settings'),
-            ),
-          ],
-        ),
-      ),
-    );
-  } finally {
-    storage.dispose();
-    dir.dispose();
   }
 }
